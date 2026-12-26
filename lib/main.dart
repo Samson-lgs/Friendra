@@ -745,6 +745,8 @@ class _MapPage extends StatefulWidget {
 class _MapPageState extends State<_MapPage> {
   List<FriendLocation> _locations = [];
   Timer? _refreshTimer;
+  int _lastAppliedRefresh = 0;
+  int _refreshId = 0;
   final MapController _mapController = MapController();
   bool _isLoading = true;
   String? _errorMessage;
@@ -767,9 +769,11 @@ class _MapPageState extends State<_MapPage> {
   }
 
   Future<void> _loadLocations() async {
+    final id = ++_refreshId;
     try {
       final locations = await widget.friendsService.loadFriendLocations();
-      if (!mounted) return;
+      if (!mounted || id < _lastAppliedRefresh) return;
+      _lastAppliedRefresh = id;
       setState(() {
         _locations = locations;
         _isLoading = false;
@@ -777,7 +781,8 @@ class _MapPageState extends State<_MapPage> {
       });
       _centerOnFirstFriend(locations);
     } on FirebaseException catch (error) {
-      if (!mounted) return;
+      if (!mounted || id < _lastAppliedRefresh) return;
+      _lastAppliedRefresh = id;
       setState(() {
         _isLoading = false;
         _locations = [];

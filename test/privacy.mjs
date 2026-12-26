@@ -10,7 +10,9 @@ async function check(uid, path, body, allowed = true, method = body === undefine
   const res = await fetch('http://127.0.0.1:19001/'+path+'.json?ns=demo-friendra'+(token ? '&auth='+token : ''), {
     method, headers: uid === 'admin' ? {Authorization:'Bearer owner'} : {}, body: JSON.stringify(body)
   });
-  assert.equal(res.status, allowed ? 200 : 401, uid+' '+method+' '+path+' '+await res.text());
+  const result = await res.json();
+  assert.equal(res.status, allowed ? 200 : 401, uid+' '+method+' '+path+' '+JSON.stringify(result));
+  return result;
 }
 await check('admin', '.settings/rules', rules);
 await check('admin', '', null);
@@ -34,12 +36,23 @@ await patch('a',accept,false);
 await patch('c',accept,false);
 await patch('b',{[one]:friend('b'),[two]:friend('a')},false);
 await patch('b',accept,true);
-await check('b',location);
+assert.equal((await check('b',location)).latitude, 1);
+await check('b',location,null,false);
+await check('a',location,{sharing:true,latitude:3,longitude:4});
+assert.equal((await check('b',location)).latitude,3);
+await check('a',location,null);
+assert.equal(await check('b',location),null);
+await check('a',location,{sharing:true,latitude:5,longitude:6});
+assert.equal((await check('b',location)).latitude,5);
+const reverse = 'users/b/locationV2';
+await check('b',reverse,{sharing:true,latitude:7,longitude:8});
+assert.equal((await check('a',reverse)).latitude,7);
 await check('b','users/a',undefined,false);
 await check('b','friendsV2/a',undefined,false);
 await check('b',one,null,false);
 await patch('a',{[one]:null,[two]:null},false);
 await patch('a',remove,true);
+await check('a',reverse,undefined,false);
 await patch('b',{[one]:{...friend('b'),requestId:'old'},[two]:{...friend('a'),requestId:'old'},'invites/old':null},false);
 await check('b',location,undefined,false);
 await patch('b',accept,false);
