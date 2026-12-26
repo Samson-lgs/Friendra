@@ -124,10 +124,17 @@ class RealtimeDatabaseFriendsService implements FriendsService {
     return user;
   }
 
-  String _key(String value) => value.replaceAll(RegExp(r'[.#$[\]]'), '_');
-
   DatabaseReference get _friendsReference =>
-      _database.ref('users/${_user.uid}/friends');
+      _database.ref('friendsV2/${_user.uid}');
+
+  Future<void> _requireVerifiedEmail() async {
+    if (_user.emailVerified) return;
+    await _user.reload();
+    if (!_user.emailVerified) {
+      throw StateError('Verify your email to manage invitations. Sign in again to request another link, then refresh.');
+    }
+    await _user.getIdToken(true);
+  }
 
   @override
   Future<List<Friend>> loadFriends() async {
@@ -140,8 +147,9 @@ class RealtimeDatabaseFriendsService implements FriendsService {
 
   @override
   Future<List<Friend>> loadRequests() async {
+    await _requireVerifiedEmail();
     final snapshot = await _database
-        .ref('friend_requests')
+        .ref('invites')
         .orderByChild('recipientEmail')
         .equalTo(_user.email)
         .get();
@@ -158,7 +166,7 @@ class RealtimeDatabaseFriendsService implements FriendsService {
     for (final friend in friends) {
       final uid = friend.uid;
       if (uid == null) continue;
-      final snapshot = await _database.ref('users/$uid/location').get();
+      final snapshot = await _database.ref('users/$uid/locationV2').get();
       locations.add(FriendLocation.fromSnapshot(friend, snapshot));
     }
     return locations;
@@ -166,11 +174,12 @@ class RealtimeDatabaseFriendsService implements FriendsService {
 
   @override
   Future<void> sendRequest(Friend friend) async {
-    await _database.ref('friend_requests').push().set({
+    await _requireVerifiedEmail();
+    await _database.ref('invites').push().set({
       'senderUid': _user.uid,
       'senderName': _user.displayName ?? 'Friendra user',
       'senderEmail': _user.email,
-      'recipientEmail': friend.email,
+      'recipientEmail': friend.email.trim().toLowerCase(),
       'recipientName': friend.name,
       'status': 'pending',
       'createdAt': ServerValue.timestamp,
@@ -179,46 +188,48 @@ class RealtimeDatabaseFriendsService implements FriendsService {
 
   @override
   Future<void> acceptRequest(Friend friend) async {
-    final senderUid = friend.uid;
-    if (senderUid == null) {
-      throw StateError('This request is missing the sender account. Refresh and try again.');
+    await _requireVerifiedEmail();
+    final sender = friend.uid;
+    final id = friend.requestId;
+    if (sender == null || id == null) {
+      throw StateError('Refresh your invitations and try again.');
     }
-    await _database.ref('connections/${senderUid}_${_user.uid}').set({
-      'userA': senderUid,
-      'userB': _user.uid,
+    final me = _user;
+    await _database.ref().update({
+      'invites/$id': null,
+      'friendsV2/${me.uid}/$sender': {
+        ...friend.copyWith(status: 'Connected').toMap(),
+        'requestId': id,
+      },
+      'friendsV2/$sender/${me.uid}': {
+        'uid': me.uid,
+        'name': me.displayName ?? 'Friendra user',
+        'email': me.email,
+        'status': 'Connected',
+        'requestId': id,
+      },
     });
-    await _friendsReference
-        .child(senderUid)
-        .set(friend.copyWith(status: 'Connected').toMap());
-    await _database
-        .ref('users/$senderUid/friends/${_user.uid}')
-        .set(
-          Friend(
-            uid: _user.uid,
-            name: _user.displayName ?? 'Friendra user',
-            email: _user.email ?? '',
-            status: 'Connected',
-            color: friend.color,
-          ).toMap(),
-        );
-    await _updateRequestStatus(friend, 'accepted');
   }
 
   @override
-  Future<void> declineRequest(Friend friend) =>
-      _updateRequestStatus(friend, 'declined');
-
-  Future<void> _updateRequestStatus(Friend friend, String status) async {
-    final requestId = friend.requestId;
-    if (requestId == null) {
-      throw StateError('This request is missing its ID. Refresh and try again.');
-    }
-    await _database.ref('friend_requests/$requestId').update({'status': status});
+  Future<void> declineRequest(Friend friend) async {
+    final id = friend.requestId;
+    if (id == null) throw StateError('Refresh your invitations.');
+    await _database.ref('invites/$id').remove();
   }
 
   @override
-  Future<void> removeFriend(Friend friend) =>
-      _friendsReference.child(friend.uid ?? _key(friend.email)).remove();
+  Future<void> removeFriend(Friend friend) async {
+    final peer = friend.uid;
+    if (peer == null) throw StateError('Refresh your friends.');
+    final uid = _user.uid;
+    await _database.ref().update({
+      'friendsV2/$uid/$peer': null,
+      'friendsV2/$peer/$uid': null,
+      'revokedAt/$uid/$peer': ServerValue.timestamp,
+      'revokedAt/$peer/$uid': ServerValue.timestamp,
+    });
+  }
 }
 
 class LocalFriendsService implements FriendsService {
@@ -252,31 +263,12 @@ class FirebaseAuthService implements AuthService {
   @override
   bool get isAuthenticated => _auth.currentUser != null;
 
-  FirebaseDatabase get _database => FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL:
-            'https://friendra-9e18b-default-rtdb.asia-southeast1.firebasedatabase.app',
-      );
-
-  String _emailKey(String email) =>
-      email.trim().toLowerCase().replaceAll(RegExp(r'[.#$[\]]'), '_');
-
-  Future<void> _syncDirectory(User user) async {
-    final email = user.email;
-    if (email == null) return;
-    await _database.ref('directory/${_emailKey(email)}').set({
-      'uid': user.uid,
-      'email': email.trim().toLowerCase(),
-      'name': user.displayName ?? 'Friendra user',
-    });
-  }
-
-  void _syncDirectoryInBackground(User user) {
-    unawaited(
-      _syncDirectory(user).catchError((error, stackTrace) {
-        debugPrint('Friendra directory sync failed: $error');
-      }),
-    );
+  void _sendVerification(User user) {
+    if (!user.emailVerified) {
+      unawaited(user.sendEmailVerification().catchError((Object error) {
+        debugPrint('Verification email failed: $error');
+      }));
+    }
   }
 
   @override
@@ -285,7 +277,7 @@ class FirebaseAuthService implements AuthService {
       email: email,
       password: password,
     );
-    _syncDirectoryInBackground(credential.user!);
+    _sendVerification(credential.user!);
   }
 
   @override
@@ -300,7 +292,7 @@ class FirebaseAuthService implements AuthService {
     );
     await credential.user?.updateDisplayName(name);
     if (credential.user != null) {
-      _syncDirectoryInBackground(credential.user!);
+      _sendVerification(credential.user!);
     }
   }
 
@@ -710,7 +702,7 @@ class _FriendraHomeState extends State<FriendraHome> {
         app: Firebase.app(),
         databaseURL:
             'https://friendra-9e18b-default-rtdb.asia-southeast1.firebasedatabase.app',
-      ).ref('users/${user.uid}/location').remove();
+      ).ref('users/${user.uid}/locationV2').remove();
     }
     if (!mounted) return;
     setState(() => _isSharingLocation = false);
@@ -726,7 +718,7 @@ class _FriendraHomeState extends State<FriendraHome> {
       app: Firebase.app(),
       databaseURL:
           'https://friendra-9e18b-default-rtdb.asia-southeast1.firebasedatabase.app',
-    ).ref('users/${user.uid}/location').set({
+    ).ref('users/${user.uid}/locationV2').set({
       'latitude': position.latitude,
       'longitude': position.longitude,
       'accuracy': position.accuracy,
@@ -788,6 +780,7 @@ class _MapPageState extends State<_MapPage> {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
+        _locations = [];
         _errorMessage = 'Unable to load locations (${error.code}).';
       });
     }
@@ -1101,10 +1094,13 @@ class _FriendsPageState extends State<_FriendsPage> {
   Future<void> _loadFriends() async {
     try {
       final friends = await widget.friendsService.loadFriends();
+      if (!mounted) return;
+      setState(() => _friends = friends);
       final requests = await widget.friendsService.loadRequests();
       if (!mounted) return;
       setState(() {
         _friends = friends;
+        _errorMessage = null;
         _requests = requests;
         _isLoading = false;
       });
@@ -1150,22 +1146,18 @@ class _FriendsPageState extends State<_FriendsPage> {
     );
   }
 
-  Future<void> _acceptRequest(Friend friend) async {
-    await widget.friendsService.acceptRequest(friend);
-    if (!mounted) return;
-    setState(() {
-      _requests.remove(friend);
-      _friends.add(friend.copyWith(status: 'Connected'));
-    });
-  }
-
-  Future<void> _removeFriend(Friend friend) async {
-    await widget.friendsService.removeFriend(friend);
-    if (!mounted) return;
-    setState(() => _friends.remove(friend));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${friend.name} removed from your circle.')),
-    );
+  Future<void> _changeFriend(Future<void> Function() action) async {
+    try {
+      await action();
+      if (mounted) await _loadFriends();
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        setState(() => _errorMessage =
+            'Could not update friends (${error.code}). Refresh and try again.');
+      }
+    } on StateError catch (error) {
+      if (mounted) setState(() => _errorMessage = error.message);
+    }
   }
 
   @override
@@ -1215,11 +1207,10 @@ class _FriendsPageState extends State<_FriendsPage> {
             ..._requests.map(
               (friend) => _RequestTile(
                 friend: friend,
-                onAccept: () => _acceptRequest(friend),
-                onDecline: () async {
-                  await widget.friendsService.declineRequest(friend);
-                  if (mounted) setState(() => _requests.remove(friend));
-                },
+                onAccept: () => _changeFriend(
+                    () => widget.friendsService.acceptRequest(friend)),
+                onDecline: () => _changeFriend(
+                    () => widget.friendsService.declineRequest(friend)),
               ),
             ),
             const SizedBox(height: 24),
@@ -1235,7 +1226,8 @@ class _FriendsPageState extends State<_FriendsPage> {
             ..._friends.map(
               (friend) => _FriendManagementTile(
                 friend: friend,
-                onRemove: () => _removeFriend(friend),
+                onRemove: () => _changeFriend(
+                    () => widget.friendsService.removeFriend(friend)),
               ),
             ),
           ],

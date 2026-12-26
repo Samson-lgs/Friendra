@@ -43,12 +43,25 @@ and can be deployed with:
 firebase deploy --only database
 ```
 
-The app uses these Realtime Database paths:
+### Privacy rollout
 
-- `users/{uid}/friends/{friendUid}` for connected friends
-- `users/{uid}/location` for the user's active shared location
-- `friend_requests/{requestId}` for requests, queried by recipient email
-- `connections/{userA}_{userB}` for reciprocal connection access
+Coordinate the rules deployment with the updated client. Old versions lose
+access. Legacy friend lists, connections, requests, directory entries and
+locations remain stored but inaccessible to clients. Do not import them as
+proof of consent. Users must reconnect and explicitly start sharing again.
+
+- Verify email before sending or accepting an invitation. Signing in with
+  an unverified account requests a verification link. Refresh after verification.
+- Accepting consumes an invite and creates both private friendsV2 entries
+  in one database update. Removing either side deletes both and records
+  server timestamps under revokedAt to invalidate outstanding invitations.
+  Decline stale invitations and send a fresh request to reconnect.
+- Only the owner can write users/{uid}/locationV2. Mutual friends may read
+  shared locations. Removal blocks new server reads. Previously downloaded
+  coordinates cannot be recalled. The map refreshes every five seconds.
+
+Run node test/privacy.mjs with the Realtime Database emulator listening
+on 127.0.0.1 port 19001. This resets only the local demo-friendra namespace.
 
 Do not add service-account keys, private certificates, or other secrets to the
 repository. Firebase client configuration is not a service-account credential,

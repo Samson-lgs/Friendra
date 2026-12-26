@@ -1,38 +1,37 @@
 {
   "rules": {
-    ".read": false,
-    ".write": false,
     "users": {
       "$uid": {
-        ".read": "auth != null && (auth.uid == $uid || root.child('connections').child($uid + '_' + auth.uid).exists() || root.child('connections').child(auth.uid + '_' + $uid).exists())",
-        ".write": "auth != null && auth.uid == $uid",
-        "friends": {
-          "$friendUid": {
-            ".write": "auth != null && (auth.uid == $uid || (newData.child('uid').val() == auth.uid && (root.child('connections').child($uid + '_' + auth.uid).exists() || root.child('connections').child(auth.uid + '_' + $uid).exists())))"
-          }
+        "locationV2": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".read": "auth != null && (auth.uid == $uid || (root.child('friendsV2').child($uid).child(auth.uid).exists() && root.child('friendsV2').child(auth.uid).child($uid).exists() && (!data.exists() || data.child('sharing').val() == true)))"
         }
       }
     },
-    "connections": {
-      "$connectionId": {
-        ".read": "auth != null && (data.child('userA').val() == auth.uid || data.child('userB').val() == auth.uid)",
-        ".write": "auth != null && !data.exists() && (newData.child('userA').val() == auth.uid || newData.child('userB').val() == auth.uid)",
-        ".validate": "newData.hasChildren(['userA', 'userB'])"
+    "friendsV2": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "$peer": {
+          ".write": "auth != null && $uid != $peer && (auth.uid == $uid || auth.uid == $peer) && ((!newData.exists() && newData.parent().parent().parent().child('revokedAt').child($uid).child($peer).val() == now && !newData.parent().parent().child($peer).child($uid).exists()) || (!data.exists() && newData.exists() && auth.token.email_verified == true && newData.child('requestId').isString() && newData.child('requestId').val().matches(/^[a-zA-Z0-9_-]+$/) && (!root.child('revokedAt').child($uid).child($peer).exists() || root.child('invites').child(newData.child('requestId').val()).child('createdAt').val() > root.child('revokedAt').child($uid).child($peer).val()) && newData.parent().parent().child($peer).child($uid).child('requestId').val() == newData.child('requestId').val() && !newData.parent().parent().parent().child('invites').child(newData.child('requestId').val()).exists() && root.child('invites').child(newData.child('requestId').val()).child('recipientEmail').val() == auth.token.email && root.child('invites').child(newData.child('requestId').val()).child('senderUid').val() == (auth.uid == $uid ? $peer : $uid)))",
+          ".validate": "newData.child('uid').val() == $peer && newData.child('status').val() == 'Connected' && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('email').val() == (auth.uid == $peer ? auth.token.email : root.child('invites').child(newData.child('requestId').val()).child('senderEmail').val())"
+        }
       }
     },
-    "directory": {
-      "$emailKey": {
-        ".read": "auth != null",
-        ".write": "auth != null && newData.child('uid').val() == auth.uid",
-        ".validate": "newData.hasChildren(['uid', 'email'])"
+    "invites": {
+      ".indexOn": [
+        "recipientEmail"
+      ],
+      ".read": "auth != null && auth.token.email_verified == true && query.orderByChild == 'recipientEmail' && query.equalTo == auth.token.email",
+      "$id": {
+        ".write": "auth != null && auth.token.email_verified == true && ((!data.exists() && newData.child('senderUid').val() == auth.uid && newData.child('senderEmail').val() == auth.token.email) || (!newData.exists() && (data.child('recipientEmail').val() == auth.token.email || data.child('senderUid').val() == auth.uid)))",
+        ".validate": "newData.child('recipientEmail').isString() && newData.child('recipientEmail').val() != auth.token.email && newData.child('senderName').isString() && newData.child('senderName').val().length > 0 && newData.child('status').val() == 'pending' && newData.child('createdAt').val() == now"
       }
     },
-    "friend_requests": {
-      ".read": "auth != null && query.orderByChild == 'recipientEmail' && query.equalTo == auth.token.email",
-      ".indexOn": ["recipientEmail"],
-      "$requestId": {
-        ".write": "auth != null && (!data.exists() ? newData.child('senderUid').val() == auth.uid : newData.child('recipientEmail').val() == auth.token.email)",
-        ".validate": "newData.hasChildren(['senderUid', 'senderEmail', 'recipientEmail', 'recipientName', 'status']) && (newData.child('status').val() == 'pending' || newData.child('status').val() == 'accepted' || newData.child('status').val() == 'declined')"
+    "revokedAt": {
+      "$uid": {
+        "$peer": {
+          ".write": "auth != null && (auth.uid == $uid || auth.uid == $peer) && root.child('friendsV2').child($uid).child($peer).exists() && !newData.parent().parent().parent().child('friendsV2').child($uid).child($peer).exists() && newData.val() == now"
+        }
       }
     }
   }
